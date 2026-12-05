@@ -116,7 +116,7 @@ from payment_api import verify_payment
 # الإعدادات الأساسية
 # ============================
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-ADMIN_IDS = [1062895844]  # ← حط IDs الأدمنية هون
+ADMIN_IDS = [6618869105]  # ← حط IDs الأدمنية هون
 
 # ============================
 # 📊 قناة التقارير (التقرير اليومي 01:00 بتوقيت دمشق)
@@ -12553,9 +12553,9 @@ async def menu_handler(update, context):
         user = get_user(user_id)
 
         # الشرط: لاعب شاحن فعلاً (عملية شحن مؤكَّدة) — وليس مجرد رصيد موجود
-        #if not has_approved_recharge(user_id):
-        #    await update.message.reply_text("❌ يجب شحن رصيدك أولاً للحصول على اللفة المجانية 🔒")
-        #    return
+        if not has_approved_recharge(user_id):
+            await update.message.reply_text("❌ يجب شحن رصيدك أولاً للحصول على اللفة المجانية 🔒")
+            return
 
         prizes = get_active_spin_prizes()
 
