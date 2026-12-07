@@ -715,7 +715,9 @@ def _sham_account_lookup(address):
 
 def _withdraw_log_text(label, user_id, method, amount, fee_pct, fee, net, account,
                        ichancy_username, overview, acct_name=None, acct_code=None):
-    lines = [f"📤 طلب سحب — {method}", "", f"🆔 ايدي الزبون: {user_id} ({label})",
+    # النص بصيغة HTML: كل قيمة ديناميكية escaped، وأرقام حساب شام داخل <code> لتُنسخ بضغطة
+    _e = lambda v: _esc_html(str(v))
+    lines = [f"📤 طلب سحب — {_e(method)}", "", f"🆔 ايدي الزبون: {user_id} ({_e(label)})",
              f"💰 مبلغ السحب (يُخصم من رصيده): {amount:,} {CURRENCY_LABEL}"]
 
     if fee > 0:
@@ -727,16 +729,16 @@ def _withdraw_log_text(label, user_id, method, amount, fee_pct, fee, net, accoun
     lines.append("")
 
     if method == "Sham Cash":
-        lines.append(f"🏦 حساب شام: {account}")
-        lines.append(f"👤 اسم الحساب: {acct_name or 'غير متاح'}")
-        lines.append(f"🔑 رقم الحساب: {acct_code or 'غير متاح'}")
+        lines.append(f"🏦 حساب شام: <code>{_e(account)}</code>")
+        lines.append(f"👤 اسم الحساب: {_e(acct_name) if acct_name else 'غير متاح'}")
+        lines.append("🔑 رقم الحساب: " + (f"<code>{_e(acct_code)}</code>" if acct_code else "غير متاح"))
     elif method == "Syriatel Cash":
-        lines.append(f"📱 رقم الزبون: {account}")
+        lines.append(f"📱 رقم الزبون: {_e(account)}")
     else:
-        lines.append(f"🏦 المحفظة: {account}")
+        lines.append(f"🏦 المحفظة: {_e(account)}")
 
     if method != "Syriatel Cash" and ichancy_username:
-        lines.append(f"🎮 iChancy: {ichancy_username}")
+        lines.append(f"🎮 iChancy: {_e(ichancy_username)}")
 
     recent = overview.get("recent") or []
     lines.append("")
@@ -744,7 +746,7 @@ def _withdraw_log_text(label, user_id, method, amount, fee_pct, fee, net, accoun
     if recent:
         for i, r in enumerate(recent, 1):
             day = str(r["at"] or "")[:10]
-            lines.append(f"{i}) {r['amount']:,} {CURRENCY_LABEL} — {r['method']} — {day}")
+            lines.append(f"{i}) {r['amount']:,} {CURRENCY_LABEL} — {_e(r['method'])} — {_e(day)}")
     else:
         lines.append("لا توجد عمليات شحن سابقة")
 
@@ -754,10 +756,10 @@ def _withdraw_log_text(label, user_id, method, amount, fee_pct, fee, net, accoun
         top_name, top = ranked[0]
         lines.append("")
         lines.append(
-            f"📊 أكثر طريقة شحن: {top_name} — {top['count']} عملية / {top['total']:,} {CURRENCY_LABEL}"
+            f"📊 أكثر طريقة شحن: {_e(top_name)} — {top['count']} عملية / {top['total']:,} {CURRENCY_LABEL}"
         )
         for name, v in ranked[1:]:
-            lines.append(f"   مقابل {name}: {v['count']} عملية / {v['total']:,} {CURRENCY_LABEL}")
+            lines.append(f"   مقابل {_e(name)}: {v['count']} عملية / {v['total']:,} {CURRENCY_LABEL}")
 
     return "\n".join(lines)
 
@@ -3004,11 +3006,13 @@ async def admin_withdraw_callback(update, context):
             )
             return
 
+        # الحساب داخل <code> ليكون قابل للنسخ بضغطة وحدة (HTML + escape لأي رموز خاصة)
         await query.edit_message_text(
             f"✅ تم تأكيد السحب\n\n"
             f"👤 المستخدم: {user_id}\n"
             f"💸 المبلغ: {amount:,} {CURRENCY_LABEL}\n"
-            f"🏦 إلى: {account}"
+            f"🏦 إلى: <code>{_esc_html(str(account))}</code>",
+            parse_mode="HTML"
         )
 
         await context.bot.send_message(
@@ -3050,6 +3054,12 @@ async def admin_withdraw_callback(update, context):
 # ============================
 # 💸 دفع طلب سحب Sham Cash تلقائياً عبر الـ API (بعد رمز التحويل)
 # ============================
+def _strip_html_tags(t):
+    """يحوّل نص HTML بسيط (<code>…</code> + escapes) لنص عادي — للرجوع الاحتياطي."""
+    import re as _re, html as _html
+    return _html.unescape(_re.sub(r"</?code>", "", t or ""))
+
+
 async def _post_withdrawal_request(bot, text, reply_markup):
     """
     ينشر طلب السحب بقناة السحب (ثم التنبيهات ثم الشحن) ويرجع كائن الرسالة لنعدّله لاحقاً.
@@ -3059,14 +3069,21 @@ async def _post_withdrawal_request(bot, text, reply_markup):
         if not chat_id:
             continue
         try:
-            return await bot.send_message(chat_id, text, reply_markup=reply_markup)
+            try:
+                return await bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML")
+            except Exception:
+                # فشل التنسيق (نص احتياطي فيه رموز خاصة) → نرسل نص عادي حتى لا يضيع الطلب
+                return await bot.send_message(chat_id, _strip_html_tags(text), reply_markup=reply_markup)
         except Exception:
             logging.getLogger("withdraw_log").exception("withdrawal request channel send failed")
 
     if ADMIN_DM_FALLBACK:
         for admin_id in ADMIN_IDS:
             try:
-                await bot.send_message(admin_id, text, reply_markup=reply_markup)
+                try:
+                    await bot.send_message(admin_id, text, reply_markup=reply_markup, parse_mode="HTML")
+                except Exception:
+                    await bot.send_message(admin_id, _strip_html_tags(text), reply_markup=reply_markup)
             except Exception:
                 pass
 
@@ -3116,10 +3133,14 @@ async def _auto_withdraw_attempt(bot, wid, msg, base_text):
 
     if msg is not None:
         try:
-            await msg.edit_text(
-                base_text + "\n\n" + note,
-                reply_markup=None if keep_buttons else InlineKeyboardMarkup([]),
-            )
+            _kb = None if keep_buttons else InlineKeyboardMarkup([])
+            try:
+                await msg.edit_text(
+                    base_text + "\n\n" + _esc_html(note),
+                    reply_markup=_kb, parse_mode="HTML",
+                )
+            except Exception:
+                await msg.edit_text(_strip_html_tags(base_text) + "\n\n" + note, reply_markup=_kb)
         except Exception:
             logging.getLogger("withdraw_log").exception("could not update the withdrawal request message")
             await notify_withdrawals(bot, f"طلب السحب #{wid}: {note}")
@@ -5742,7 +5763,7 @@ async def admin_spin_editweight_callback(update, context):
     await query.message.reply_text(
         f"⚖️ تعديل وزن الجائزة: {prize['label']}\n\n"
         f"الوزن الحالي: {prize['weight']}\n\n"
-        f"أرسل الوزن الجديد (رقم صحيح أكبر من صفر — كلما زاد الرقم زادت فرصة الربح بها):",
+        f"أرسل الوزن الجديد (رقم صحيح — كلما زاد الرقم زادت فرصة الربح بها، و0 = ما بتطلع أبداً):",
         reply_markup=cancel_keyboard()
     )
 
@@ -8428,8 +8449,9 @@ async def admin_users_callback(update, context):
     text += "─" * 30 + "\n\n"
 
     for i, (uid, balance, ichancy_username) in enumerate(page_users, start=start + 1):
-        ichancy = ichancy_username or "❌ لا يوجد"
-        text += f"{i}. 🆔 `{uid}`\n"
+        # HTML بدل Markdown: يوزرات iChancy فيها "_" (مثل samer_robert) وكانت تكسر التنسيق وما تظهر القائمة
+        ichancy = _esc_html(str(ichancy_username)) if ichancy_username else "❌ لا يوجد"
+        text += f"{i}. 🆔 <code>{uid}</code>\n"
         text += f"   💰 الرصيد: {balance:,} {CURRENCY_LABEL}\n"
         text += f"   🎮 iChancy: {ichancy}\n\n"
 
@@ -8445,7 +8467,7 @@ async def admin_users_callback(update, context):
     keyboard.append([InlineKeyboardButton("🔄 تحديث", callback_data=f"admin_users_{page}")])
     keyboard.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin_hub_players")])
 
-    await query.edit_message_text(text, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+    await query.edit_message_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
 #-------------------------------
 async def admin_delete_user_callback(update, context):
     query = update.callback_query
@@ -10679,8 +10701,8 @@ async def menu_handler(update, context):
     # ======================================================
     if user_id in ADMIN_IDS and context.user_data.get("admin_spin_add_step") == "weight":
 
-        if not text.strip().isdigit() or int(text.strip()) <= 0:
-            await update.message.reply_text("❌ أرسل رقماً صحيحاً أكبر من صفر.")
+        if not text.strip().isdigit():
+            await update.message.reply_text("❌ أرسل رقماً صحيحاً (0 = الجائزة ما بتطلع أبداً).")
             return
 
         weight = int(text.strip())
@@ -10706,8 +10728,8 @@ async def menu_handler(update, context):
     # ======================================================
     if user_id in ADMIN_IDS and context.user_data.get("admin_spin_edit_weight_id"):
 
-        if not text.strip().isdigit() or int(text.strip()) <= 0:
-            await update.message.reply_text("❌ أرسل رقماً صحيحاً أكبر من صفر.")
+        if not text.strip().isdigit():
+            await update.message.reply_text("❌ أرسل رقماً صحيحاً (0 = الجائزة ما بتطلع أبداً).")
             return
 
         prize_id = context.user_data["admin_spin_edit_weight_id"]
@@ -12160,7 +12182,7 @@ async def menu_handler(update, context):
                 f"💸 المبلغ المطلوب: {amount:,} {CURRENCY_LABEL}\n"
                 f"📉 حسم {_fmt_pct(fee_pct)}: -{fee:,} {CURRENCY_LABEL}\n"
                 f"💵 المبلغ الذي ستستلمه: {net_amount:,} {CURRENCY_LABEL}\n"
-                f"🏦 إلى: {account}\n\n"
+                f"🏦 إلى: `{str(account).replace(chr(96), chr(39))}`\n\n"
                 f"⏳ بانتظار موافقة الأدمن"
             )
             user_display = f"@{update.effective_user.username}" if update.effective_user.username else update.effective_user.first_name
@@ -12858,33 +12880,12 @@ async def referral_menu(update, context):
     )
 
 
-# ============================
-# 👨‍💻 أمر التواصل مع المطور
-# ============================
 
-async def developer_command(update, context):
-
-    keyboard = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                "👨‍💻 التواصل مع المطور",
-                url="https://t.me/Ehsan_abbas"
-            )
-        ]
-    ])
-
-    await update.message.reply_text(
-        "👨‍💻 *مطور البوت*\n\n"
-        "إذا كان لديك استفسار أو مشكلة أو تريد التواصل "
-        "مع مطور البوت، اضغط على الزر بالأسفل 👇",
-        parse_mode="Markdown",
-        reply_markup=keyboard
-    )
 #---------------------------------------
 async def post_init(application):
     await application.bot.set_my_commands([
         BotCommand("start", "بدء البوت"),
-        BotCommand("developer", "التواصل مع المطور"),
+        
     ])
     # تحويل Sham Cash انقطع بالبوت أثناء الإرسال: نعلّمه "غير مؤكد" (لا نعيد إرساله أبداً)
     try:
@@ -12938,6 +12939,32 @@ async def admin_create_gift_callback(update, context):
     )
 
 # ============================
+# معالج الأخطاء العام (بدل "No error handlers are registered")
+# ============================
+async def _global_error_handler(update, context):
+    err = context.error
+    log = logging.getLogger("bot_errors")
+
+    # Conflict = نسخة تانية من البوت شغالة بنفس التوكن (سطر واحد واضح بدل traceback طويل)
+    if err.__class__.__name__ == "Conflict":
+        print("⚠️ Conflict: في نسخة تانية من البوت شغالة بنفس التوكن — سكّرها أو اعمل /revoke من BotFather")
+        return
+
+    where = ""
+    try:
+        if update is not None and getattr(update, "effective_user", None):
+            where += f" | user={update.effective_user.id}"
+        if update is not None and getattr(update, "callback_query", None):
+            where += f" | callback={update.callback_query.data!r}"
+        elif update is not None and getattr(update, "message", None) and update.message.text:
+            where += f" | text={update.message.text[:40]!r}"
+    except Exception:
+        pass
+
+    log.error("❌ خطأ بالبوت: %s: %s%s", err.__class__.__name__, err, where, exc_info=err)
+
+
+# ============================
 # تشغيل البوت
 # ============================
 if __name__ == "__main__":
@@ -12960,7 +12987,7 @@ if __name__ == "__main__":
     application.add_handler(CallbackQueryHandler(admin_deposit_log_test_callback, pattern="^admin_deposit_log_test$"))
     application.add_handler(CallbackQueryHandler(admin_withdraw_log_test_callback, pattern="^admin_withdraw_log_test$"))
     application.add_handler(CallbackQueryHandler(admin_channels_callback, pattern="^admin_ch_(menu|test_(alerts|deposits|withdrawals|cashier|reports|all))$"))
-    application.add_handler(CommandHandler("developer", developer_command))
+    
 
 
     application.add_handler(CallbackQueryHandler(admin_users_callback,      pattern="^admin_users_"))
@@ -13051,8 +13078,10 @@ if __name__ == "__main__":
     application.add_handler(
     CallbackQueryHandler(handle_callback_query)
     )
-    application.add_handler(CommandHandler("developer", developer_command))
     
+    
+
+    application.add_error_handler(_global_error_handler)
 
     print("✅ البوت يعمل الآن...")
     application.run_polling()
