@@ -2093,7 +2093,7 @@ async def recharge_callback(update, context):
             "شكراً لثقتكم 💯\n\n"
             " أقل قيمة للشحن هي 100 ل.س\n\n"
             "⚡ ارسل الى العنوان …\n"
-            "♦️  حسقيل سليم برغوث ♦️\n\n"
+            "♦️ فاتن ابراهيم الناصر ♦️\n\n"
             "من فضلك لا تقم بأخفاء هوية حساب شام كاش الذي تقوم بالشحن منه …\n"
             f"*1 ShamCash USD = {get_shamcash_usd_rate():,}*\n\n"
             f"`{sham_code_health.get_code()}`\n\n"
@@ -2147,7 +2147,7 @@ async def recharge_callback(update, context):
             f"❗️ أقل قيمة للشحن: {SHAMCASH_USD_MIN:g} دولار (= {min_ls:,} ل.س)\n"
             + (f"🎁 بونص {bonus_percent * 100:.0f}% على كل شحنة!\n" if bonus_percent > 0 else "")
             + "\n⚡ حوّل المبلغ بالدولار (USD) من داخل تطبيق شام كاش إلى العنوان:\n"
-            "♦️ حسقيل سليم برغوث ♦️\n"
+            "♦️ فاتن ابراهيم الناصر ♦️\n"
             f"`{sham_code_health.get_code()}`\n\n"
             "⚠️ يجب أن يكون التحويل بعملة الدولار وليس بالليرة السورية.\n"
             "📌 بعد إتمام التحويل أرسل *رقم العملية فقط*.\n"
