@@ -1436,12 +1436,12 @@ def _spin_remaining_text(last_spin_at, cooldown_hours) -> Optional[str]:
     return f"{max(rem_m, 1)} دقيقة"
 
 
-CHANNEL_USERNAME = "@jake_robert1"
-CHANNEL_LINK = "https://t.me/jake_robert1"
+CHANNEL_USERNAME = "@samer_robert"
+CHANNEL_LINK = "https://t.me/samer_robert"
 
 # حساب الدعم: زر «📞 تواصل معنا» يفتح محادثة مباشرة معه
 # ضع اليوزر بدون @ (مثال: support_samer)
-SUPPORT_USERNAME = "@JAKE4920"
+SUPPORT_USERNAME = "@SamerRobertt"
 SUPPORT_LINK = f"https://t.me/{SUPPORT_USERNAME.lstrip('@')}"
 
 # القنوات المطلوب الاشتراك بها لاستخدام البوت (قناة البوت فقط حالياً)
