@@ -1060,7 +1060,79 @@ def transaction_already_used(txid, method=None):
             return dict(row)
 
         return None
-    
+
+
+def burn_transaction_number(txid, admin_id, amount=0, method="غير معروفة") -> dict:
+    """
+    حرق رقم عملية يدوياً من الأدمن: يُسجَّل بالسجل الدائم بحالة 'burned'
+    فلا يقبله البوت أبداً (أي طريقة دفع / أي زبون).
+
+    - لا يؤثر على إحصائيات الشحن (التقارير تعتمد status='approved' فقط).
+    - إذا كان الرقم مسجلاً مسبقاً (بالسجل الدائم أو القديم) لا يُكتب شيء.
+
+    يرجع:
+        {"ok": True,  "status": "burned"}
+        {"ok": False, "status": "already_used", "existing": {...}}
+        {"ok": False, "status": "invalid"}
+    """
+    normalized = _normalize_txid(txid)
+    if not normalized:
+        return {"ok": False, "status": "invalid"}
+
+    existing = transaction_already_used(txid)
+    if existing:
+        return {"ok": False, "status": "already_used", "existing": existing}
+
+    try:
+        amount = int(amount or 0)
+    except (TypeError, ValueError):
+        amount = 0
+
+    with _db() as conn:
+        try:
+            conn.execute("""
+                INSERT INTO recharge_transaction_ledger
+                (
+                    transaction_id_normalized,
+                    transaction_id,
+                    user_id,
+                    amount,
+                    method,
+                    status
+                )
+                VALUES (?, ?, ?, ?, ?, 'burned')
+            """, (
+                normalized,
+                str(txid).strip(),
+                int(admin_id),
+                amount,
+                str(method or "غير معروفة"),
+            ))
+        except sqlite3.IntegrityError:
+            row = conn.execute("""
+                SELECT
+                    transaction_id_normalized,
+                    transaction_id,
+                    user_id,
+                    amount,
+                    method,
+                    status,
+                    recharge_id,
+                    created_at,
+                    approved_at
+                FROM recharge_transaction_ledger
+                WHERE transaction_id_normalized=?
+                LIMIT 1
+            """, (normalized,)).fetchone()
+            return {
+                "ok": False,
+                "status": "already_used",
+                "existing": dict(row) if row else None,
+            }
+
+    return {"ok": True, "status": "burned"}
+
+
 def create_pending_recharge_once(user_id, amount, txid, method) -> dict:
     """
     إنشاء طلب شحن pending مع حجز رقم العملية بشكل دائم.
