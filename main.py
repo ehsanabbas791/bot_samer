@@ -1193,7 +1193,7 @@ REFERRAL_CHECK_INITIAL_DELAY_SECONDS = 90
 # ============================
 # عجلة الحظ (Spin Wheel)
 # ============================
-SPIN_WEBAPP_BASE_URL = "https://ehsanabbas791.github.io/spin_jake/spin.html"
+SPIN_WEBAPP_BASE_URL = "https://ehsanabbas791.github.io/spin_samer/spin.html"
 _spin_notice_tasks = set()
 
 
