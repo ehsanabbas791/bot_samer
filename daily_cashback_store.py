@@ -45,7 +45,7 @@ MAX_WEEKLY_DURATION_WEEKS = 520           # أقصى مدة للأسبوعي (10
 MAX_DAILY_DURATION_DAYS = 3650            # أقصى مدة لليومي (10 سنوات) — 0 = بدون حد
 
 # رصيد أقل من هذا (بالـ NSP) يُعتبر صفراً (يتجاوز غبار الأرقام العشرية)
-ZERO_BALANCE_TOLERANCE_NSP = 1.0
+DEFAULT_CASHBACK_MAX_LEFTOVER_NSP = 100.0   # أقصى رصيد متبقٍّ عند 12 ليلاً ويبقى الزبون مستحقاً
 
 EPOCH_TS = "1970-01-01 00:00:00"
 
@@ -346,6 +346,46 @@ def weekly_program_end(started_at: Optional[str], weeks: int) -> Optional[str]:
 # =========================================================
 
 
+def get_cashback_max_leftover() -> float:
+
+    try:
+        value = float(_get_setting("daily_cashback_max_leftover"))
+    except (TypeError, ValueError):
+        return DEFAULT_CASHBACK_MAX_LEFTOVER_NSP
+
+    return value if 0 <= value < float("inf") else DEFAULT_CASHBACK_MAX_LEFTOVER_NSP
+
+
+def set_cashback_max_leftover(value: float) -> None:
+
+    value = float(value)
+
+    if not 0 <= value < float("inf"):
+        raise ValueError("الحد يجب أن يكون رقماً موجباً أو صفراً.")
+
+    _set_setting("daily_cashback_max_leftover", repr(value))
+
+
+def get_cashback_min_loss() -> float:
+
+    try:
+        value = float(_get_setting("daily_cashback_min_loss"))
+    except (TypeError, ValueError):
+        return 500.0
+
+    return value if 0 <= value < float("inf") else 500.0
+
+
+def set_cashback_min_loss(value: float) -> None:
+
+    value = float(value)
+
+    if not 0 <= value < float("inf"):
+        raise ValueError("الحد يجب أن يكون رقماً موجباً أو صفراً.")
+
+    _set_setting("daily_cashback_min_loss", repr(value))
+
+
 def evaluate_daily_cashback(
     start_balance_nsp: float,
     end_balance_nsp: float,
@@ -356,7 +396,7 @@ def evaluate_daily_cashback(
     يطبّق شروط التعويض اليومي على يوم كامل ويرجع (الحالة, صافي الخسارة بالـ NSP).
 
     الشروط (بالترتيب):
-      1) الرصيد عند 12:00 ليلاً (نهاية اليوم) يجب أن يساوي 0
+      1) الرصيد عند 12:00 ليلاً (نهاية اليوم) لا يتجاوز الحد المسموح (يعدّله الأدمن)
          — وهذا يغطي شرط "الرصيد أكبر من إيداعات اليوم → لا تعويض".
       2) إذا كانت السحوبات أكبر من الإيداعات (رابح) → لا تعويض.
       3) صافي الخسارة = (رصيد بداية اليوم + الإيداعات) − (رصيد نهاية اليوم + السحوبات)
@@ -365,7 +405,7 @@ def evaluate_daily_cashback(
     الحالات: eligible | balance_not_zero | winner | no_loss
     """
 
-    if end_balance_nsp >= ZERO_BALANCE_TOLERANCE_NSP:
+    if end_balance_nsp > get_cashback_max_leftover():
         return "balance_not_zero", 0.0
 
     if withdrawals_nsp - deposits_nsp > 1e-9:
@@ -375,6 +415,9 @@ def evaluate_daily_cashback(
 
     if net_loss <= 1e-9:
         return "no_loss", 0.0
+
+    if net_loss < get_cashback_min_loss() - 1e-9:
+        return "below_min", 0.0
 
     return "eligible", float(net_loss)
 

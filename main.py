@@ -49,6 +49,7 @@ from database import (
     get_active_service_notice, set_notice_text, set_notice_enabled,
     delete_notice, any_service_notice_active
 )
+from database import _db
 from daily_cashback_store import (
     CASHBACK_MODES, EPOCH_TS, MAX_WEEKLY_DURATION_WEEKS, MAX_DAILY_DURATION_DAYS,
     get_cashback_mode, set_cashback_mode,
@@ -63,6 +64,8 @@ from daily_cashback_store import (
     record_daily_payout_and_credit, get_daily_payout_totals,
     get_recent_daily_payouts, evaluate_daily_cashback,
     is_cashback_user_choice_enabled, set_cashback_user_choice_enabled,
+    get_cashback_max_leftover, set_cashback_max_leftover,
+    get_cashback_min_loss, set_cashback_min_loss,
 )
 from database import (
     GIFT_MIN_AMOUNT_CEILING, admin_adjust_balance, get_manual_check, set_manual_check, get_user_recharge_overview, get_auto_withdraw, set_auto_withdraw,
@@ -1265,7 +1268,7 @@ async def _apply_spin_prize(bot, user_id, user_info, prize):
                 notice = (
                     f"🎁 مبروك! ربحت تعويضاً يومياً {amount}% 🌅\n\n"
                     f"يشمل خسارة يوم {coupon_day} (اليوم الكامل القادم)، ويُصرف الساعة "
-                    f"{DAILY_CASHBACK_HOUR}:00 صباح اليوم التالي بشرط أن يكون رصيدك في iChancy = 0 "
+                    f"{DAILY_CASHBACK_HOUR}:00 صباح اليوم التالي بشرط ألا يتجاوز رصيدك في iChancy {get_cashback_max_leftover():,.0f} {CURRENCY_LABEL} "
                     f"عند 12:00 ليلاً وسحوبك ≤ إيداعاتك."
                 )
         except Exception as exc:
@@ -1748,7 +1751,7 @@ def _cashback_choice_prompt():
         f"🌅 تعويض يومي{daily_off}\n"
         f"   {daily_pct:.1f}% من خسارة اليوم السابق، يُصرف الساعة {DAILY_CASHBACK_HOUR}:00 صباحاً "
         "(توقيت سوريا).\n"
-        "   الشرط: رصيد حسابك في iChancy = 0 عند 12:00 ليلاً، والسحوبات ≤ الإيداعات.\n\n"
+        "   الشرط: رصيد حسابك في iChancy لا يتجاوز {get_cashback_max_leftover():,.0f} {CURRENCY_LABEL} عند 12:00 ليلاً، والسحوبات ≤ الإيداعات.\n\n"
         f"📅 تعويض أسبوعي{weekly_off}\n"
         f"   {weekly_pct:.1f}% من صافي خسارتك خلال الأسبوع، يُصرف تلقائياً كل 7 أيام.\n\n"
         "اختر ما يناسبك:"
@@ -4664,7 +4667,7 @@ async def _process_weekly_cashback_locked(bot, force=False):
                 init_cashback_snapshot_if_missing(user_id, current_balance_nps)
                 continue
 
-            last_balance_nps = snapshot["last_balance_nps"]
+            last_balance_nps = snapshot["last_balance_nsp"]
             period_start = snapshot["last_run_at"]
 
             deposits_nps, withdrawals_nps = get_ichancy_movement_since(user_id, period_start)
@@ -4750,11 +4753,11 @@ async def weekly_cashback_loop(application):
 # ============================
 # القواعد:
 #  - الصرف الساعة 9:00 صباحاً (بتوقيت سوريا) عن خسارة اليوم السابق كاملاً.
-#  - اليوم = من 12:00 ليلاً إلى 12:00 ليلاً (لقطتا رصيد عند منتصف الليل).
-#  - شرط الاستحقاق: رصيد iChancy = 0 عند 12:00 ليلاً، والسحوبات ≤ الإيداعات.
+#  - اليوم = لقطتا رصيد، تؤخذ كل واحدة بين 11:50 و11:59 مساءً؛ والحساب بين وقتي اللقطتين الفعليين.
+#  - شرط الاستحقاق: رصيد iChancy ≤ الحد المسموح (/cashback_min) عند 12:00 ليلاً، والسحوبات ≤ الإيداعات.
 #  - أي خسارة بعد 12:00 ليلاً تُحتسب مع اليوم التالي.
 DAILY_CASHBACK_HOUR = 9                    # موعد الصرف (ساعة، بتوقيت سوريا)
-DAILY_SNAPSHOT_GRACE_MINUTES = 15          # أقصى تأخير مسموح لأخذ لقطة منتصف الليل
+DAILY_SNAPSHOT_WINDOW_MINUTES = 10         # اللقطة تُؤخذ بين 11:50 و11:59 مساءً (قبل منتصف الليل)
 DAILY_LOOP_POLL_SECONDS = 60               # دورة الفحص (كل خطوة idempotent)
 DAILY_SNAPSHOT_USER_PAUSE = 0.05           # فسحة بين لاعب وآخر حتى لا يتجمّد البوت أثناء اللقطة
 DAILY_RUN_MAX_ATTEMPTS = 5                 # أقصى عدد محاولات عند وجود أخطاء بالتنفيذ
@@ -4818,7 +4821,7 @@ def _daily_user_outcome(user_id, target_day):
     start_snap = get_daily_snapshot(user_id, start_boundary)
 
     if start_snap:
-        start_balance = start_snap["balance_nps"]
+        start_balance = start_snap["balance_nsp"]
         start_ts = start_snap["taken_at"]
     else:
         # لا لقطة بداية: مقبول فقط للحساب الجديد كلياً (لا أي حركة قبل هذا اليوم)
@@ -4838,7 +4841,7 @@ def _daily_user_outcome(user_id, target_day):
 
     deposits, withdrawals = get_ichancy_movement_between(user_id, start_ts, end_snap["taken_at"])
 
-    return evaluate_daily_cashback(start_balance, end_snap["balance_nps"], deposits, withdrawals)
+    return evaluate_daily_cashback(start_balance, end_snap["balance_nsp"], deposits, withdrawals)
 
 
 async def take_daily_snapshots(boundary_day):
@@ -4915,7 +4918,7 @@ async def process_daily_cashback(bot, target_day=None):
         counts = {
             "processed": 0, "paid_now": 0, "already_paid": 0,
             "balance_not_zero": 0, "winner": 0, "no_loss": 0,
-            "no_snapshot": 0, "errors": 0,
+            "no_snapshot": 0, "errors": 0, "below_min": 0,
         }
 
         choice_users = (
@@ -4994,6 +4997,155 @@ async def process_daily_cashback(bot, target_day=None):
         return {"status": "completed", "target_day": target_day, **summary}
 
 
+# ============================
+# استرجاع أيام التعويض اليومي التي فشلت بأخطاء
+# ============================
+
+def _failed_daily_days():
+    """[(اليوم, النسبة وقتها)] للأيام التي أُغلقت وفيها أخطاء."""
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT target_day, summary FROM daily_cashback_runs WHERE status='done' ORDER BY target_day"
+        ).fetchall()
+
+    days = []
+    for day, summary in rows:
+        try:
+            data = json.loads(summary or "{}")
+        except ValueError:
+            continue
+        if data.get("errors"):
+            days.append((day, float(data.get("percent") or 0)))
+    return days
+
+
+async def recover_cashback_command(update, context):
+    """/recover_cashback = معاينة فقط  |  /recover_cashback confirm = صرف فعلي."""
+    if update.effective_user.id not in ADMIN_IDS:
+        return
+
+    pay = bool(context.args) and context.args[0].lower() == "confirm"
+    lines, total, errors = [], 0, 0
+
+    async with _daily_lock("payout"):
+        for day, rate in _failed_daily_days():
+            paid_rows = []
+            # أصحاب لقطة نهاية اليوم هم من كانوا مشمولين وقتها
+            for user_id in sorted(users_with_daily_snapshot(_shift_day(day, 1))):
+                if user_id in ADMIN_IDS:
+                    continue
+                try:
+                    user_rate = max(rate, get_daily_coupon_percent(user_id, day) / 100.0)
+                    status, loss_nps = _daily_user_outcome(user_id, day)
+                    if status != "eligible":
+                        continue
+                    loss = int(nps_to_ls(loss_nps))
+                    cashback = int(loss * user_rate)
+                    if cashback <= 0:
+                        continue
+
+                    with _db() as conn:
+                        done = conn.execute(
+                            "SELECT 1 FROM daily_cashback_payouts WHERE user_id=? AND target_day=?",
+                            (user_id, day),
+                        ).fetchone()
+                    if done:
+                        continue
+
+                    if pay:
+                        if not record_daily_payout_and_credit(user_id, day, loss, cashback):
+                            continue
+                        paid_rows.append((await _tg_user_label(context.bot, user_id), user_id, loss, cashback))
+                        try:
+                            await context.bot.send_message(
+                                user_id,
+                                f"🎁 تم صرف تعويضك اليومي المتأخر عن يوم {day}\n"
+                                f"💰 المبلغ: {cashback:,} {CURRENCY_LABEL}",
+                            )
+                        except Exception:
+                            pass
+
+                    total += cashback
+                    lines.append(f"{day} | 🆔 {user_id} | خسارة {loss:,} ← {cashback:,}")
+                except Exception as e:
+                    errors += 1
+                    print(f"⚠️ خطأ بالاسترجاع {day} للمستخدم {user_id}: {e}")
+
+            if paid_rows:
+                await _log_cashback_payouts(context.bot, "daily", paid_rows, f" — استرجاع يوم {day}")
+
+    head = "✅ تم الصرف" if pay else "👀 معاينة (ما انصرف شي)"
+    head += f"\nالعدد: {len(lines)} | الإجمالي: {total:,} {CURRENCY_LABEL} | أخطاء: {errors}"
+    if lines and not pay:
+        head += "\nللصرف: /recover_cashback confirm"
+
+    await update.effective_message.reply_text(head)
+    for i in range(0, len(lines), 50):
+        await update.effective_message.reply_text("\n".join(lines[i:i + 50]))
+
+
+async def cashback_min_command(update, context):
+    """/cashback_min = عرض الحد  |  /cashback_min 50 = تغييره."""
+    if update.effective_user.id not in ADMIN_IDS:
+        return
+
+    if context.args:
+        try:
+            set_cashback_max_leftover(context.args[0])
+        except ValueError:
+            await update.effective_message.reply_text("❌ اكتب رقم، مثال: /cashback_min 50")
+            return
+
+    await update.effective_message.reply_text(
+        f"💸 الزبون مستحق للتعويض اليومي إذا رصيده عند 12 ليلاً ≤ {get_cashback_max_leftover():,.0f} {CURRENCY_LABEL}"
+    )
+
+
+async def cashback_minloss_command(update, context):
+    """/cashback_minloss = عرض الحد الأدنى للخسارة  |  /cashback_minloss 500 = تغييره."""
+    if update.effective_user.id not in ADMIN_IDS:
+        return
+
+    if context.args:
+        try:
+            set_cashback_min_loss(context.args[0])
+        except ValueError:
+            await update.effective_message.reply_text("❌ اكتب رقم، مثال: /cashback_minloss 500")
+            return
+
+    await update.effective_message.reply_text(
+        f"📉 أقل خسارة تستحق التعويض اليومي: {get_cashback_min_loss():,.0f} {CURRENCY_LABEL}"
+    )
+
+
+async def cashback_status_command(update, context):
+    """/cashback_status = فحص سريع: هل التعويض اليومي شغال؟"""
+    if update.effective_user.id not in ADMIN_IDS:
+        return
+
+    today = syria_now().strftime("%Y-%m-%d")
+    with _db() as conn:
+        runs = conn.execute(
+            "SELECT target_day, status, summary FROM daily_cashback_runs ORDER BY target_day DESC LIMIT 3"
+        ).fetchall()
+
+    lines = [
+        f"البرنامج اليومي: {'✅ مفعّل' if get_cashback_program_enabled('daily') else '❌ متوقف'}",
+        f"النسبة: {get_daily_cashback_percent() * 100:.1f}%",
+        f"لقطات 11:50 مساءً (بداية اليوم): {count_daily_snapshots(today)} من {len(_daily_pool([today]))}",
+        "آخر الجولات:",
+    ]
+    for day, status, summary in runs:
+        data = json.loads(summary or "{}")
+        lines.append(
+            f"• {day} ({status}): انصرف لـ {data.get('paid_total', 0)} | أخطاء {data.get('errors', 0)}"
+        )
+    if not runs:
+        lines.append("• لسا ما انعملت ولا جولة")
+
+    await update.effective_message.reply_text("\n".join(lines))
+
+
 def _daily_summary_text(result):
     return (
         "🌅 تم تنفيذ التعويض اليومي\n\n"
@@ -5003,9 +5155,10 @@ def _daily_summary_text(result):
         f"💰 إجمالي التعويض: {result['total_cashback']:,} {CURRENCY_LABEL}\n"
         + (f"💸 نسبة التعويض: {result['percent'] * 100:.1f}%\n" if "percent" in result else "")
         + "\nغير مستحقين:\n"
-        f"• رصيد ≠ 0 عند 12 ليلاً: {result['balance_not_zero']}\n"
+        f"• رصيد أعلى من الحد عند 12 ليلاً: {result['balance_not_zero']}\n"
         f"• رابحون (سحب > إيداع): {result['winner']}\n"
         f"• بلا خسارة: {result['no_loss']}\n"
+        f"• خسارة أقل من الحد الأدنى: {result.get('below_min', 0)}\n"
         f"• بلا لقطة منتصف الليل: {result['no_snapshot']}"
         + (f"\n⚠️ أخطاء: {result['errors']}" if result.get("errors") else "")
     )
@@ -5106,7 +5259,7 @@ async def _finish_cashback_program(bot, text, program):
 async def daily_cashback_tick(bot, now=None):
     """
     خطوة فحص واحدة (تُستدعى كل دقيقة). كل ما فيها idempotent:
-      1) أول 15 دقيقة بعد منتصف الليل → لقطة أرصدة منتصف الليل.
+      1) بين 11:50 و11:59 مساءً → لقطة أرصدة نهاية اليوم (تُسمّى باسم تاريخ اليوم التالي).
       2) من الساعة 9:00 صباحاً وحتى نهاية اليوم → صرف تعويض أمس (إن لم يُصرف).
       3) نهاية المدة المحددة (إن وُجدت) → إيقاف تلقائي وإبلاغ الأدمن.
 
@@ -5136,15 +5289,15 @@ async def daily_cashback_tick(bot, now=None):
     start_day = _utc_to_syria_day(started_at) if started_at else None
     last_target = _shift_day(start_day, days) if (days > 0 and start_day) else None
 
-    # (1) لقطة منتصف الليل — لا حاجة لها بعد نهاية حدود آخر يوم معوَّض
-    snapshot_needed = last_target is None or today <= _shift_day(last_target, 1)
+    # (1) لقطة نهاية اليوم (11:50–11:59 مساءً) — تُسمّى باسم تاريخ الغد (حدّ اليوم الجديد)
+    boundary_day = _shift_day(today, 1)
+    in_window = now.hour * 60 + now.minute >= 1440 - DAILY_SNAPSHOT_WINDOW_MINUTES
 
-    if (
-        snapshot_needed
-        and now.hour * 60 + now.minute < DAILY_SNAPSHOT_GRACE_MINUTES
-        and not is_snapshot_run_done(today)
-    ):
-        actions["snapshot"] = await take_daily_snapshots(today)
+    # لا حاجة لها بعد نهاية حدود آخر يوم معوَّض
+    snapshot_needed = last_target is None or boundary_day <= _shift_day(last_target, 1)
+
+    if snapshot_needed and in_window and not is_snapshot_run_done(boundary_day):
+        actions["snapshot"] = await take_daily_snapshots(boundary_day)
 
     # (2) صرف تعويض أمس
     if now.hour >= DAILY_CASHBACK_HOUR:
@@ -5340,6 +5493,7 @@ def _cashback_menu_content():
             InlineKeyboardButton("✏️ نسبة الأسبوعي", callback_data="admin_set_cashback_percent"),
             InlineKeyboardButton("✏️ نسبة اليومي", callback_data="admin_set_daily_percent"),
         ],
+        [InlineKeyboardButton("🎯 شروط اليومي وفحصه", callback_data="admin_cbd_menu")],
         [
             InlineKeyboardButton("⏳ مدة الأسبوعي", callback_data="admin_set_weekly_weeks"),
             InlineKeyboardButton("⏳ مدة اليومي", callback_data="admin_set_daily_days"),
@@ -5669,6 +5823,49 @@ async def admin_set_daily_percent_callback(update, context):
         f"أرسل 0 لإيقاف الصرف اليومي مؤقتاً.",
         reply_markup=cancel_keyboard()
     )
+
+
+async def admin_cbd_callback(update, context):
+    """قائمة شروط التعويض اليومي وفحصه من لوحة الأدمن."""
+    query = update.callback_query
+    await query.answer()
+
+    if query.from_user.id not in ADMIN_IDS:
+        return
+
+    action = query.data.removeprefix("admin_cbd_")
+
+    if action in ("left", "loss"):
+        context.user_data["admin_cbd_input"] = action
+        current = get_cashback_max_leftover() if action == "left" else get_cashback_min_loss()
+        title = "أقصى رصيد متبقٍّ بالحساب" if action == "left" else "أقل خسارة تستحق التعويض"
+        await query.message.reply_text(
+            f"{title} حالياً: {current:,.0f} {CURRENCY_LABEL}\n\nأرسل الرقم الجديد:",
+            reply_markup=cancel_keyboard(),
+        )
+    elif action == "status":
+        await cashback_status_command(update, context)
+    elif action in ("preview", "pay"):
+        context.args = ["confirm"] if action == "pay" else []
+        await recover_cashback_command(update, context)
+    else:
+        def button(label, key):
+            return [InlineKeyboardButton(label, callback_data=f"admin_cbd_{key}")]
+
+        await _safe_edit_message(
+            query,
+            "🎯 شروط التعويض اليومي\n\n"
+            f"• أقل خسارة: {get_cashback_min_loss():,.0f} {CURRENCY_LABEL}\n"
+            f"• أقصى رصيد متبقٍّ: {get_cashback_max_leftover():,.0f} {CURRENCY_LABEL}",
+            reply_markup=InlineKeyboardMarkup([
+                button("✏️ أقل خسارة", "loss"),
+                button("✏️ أقصى رصيد متبقٍّ", "left"),
+                button("🩺 فحص حالة التعويض", "status"),
+                button("👀 معاينة الأيام الفاشلة", "preview"),
+                button("✅ صرف الأيام الفاشلة", "pay"),
+                [InlineKeyboardButton("⬅️ رجوع", callback_data="admin_cashback_menu")],
+            ]),
+        )
 
 
 async def admin_set_weekly_weeks_callback(update, context):
@@ -10277,7 +10474,8 @@ async def shtx_callback(update, context):
 DAILY_CASHBACK_RULES = (
     "يتم احتساب الخسارة ضمن يوم كامل: من 12:00 ليلاً إلى 12:00 ليلاً (24 ساعة كاملة)",
     "التعويض يكون فقط عن اليوم السابق",
-    "يجب أن يكون رصيدك في الحساب = 0 عند الساعة 12:00 ليلاً",
+    "أقل خسارة تستحق التعويض هي {min_loss}",
+    "يجب ألا يتجاوز رصيدك في الحساب {max_left} عند الساعة 12:00 ليلاً",
     "إذا كان لديك رصيد عند الساعة 12:00 ليلاً وكان أكبر من مجموع إيداعاتك خلال اليوم ← لا تستحق التعويض ❌",
     "إذا كان مجموع السحوبات أكبر من الإيداعات (يعني أنت رابح ❤️) لا تحصل على التعويض ❌",
     "أي خسارة تحدث بعد الساعة 12:00 ليلاً لا تُحتسب ضمن تعويض اليوم (تُحتسب مع خسارة اليوم التالي) ❌",
@@ -10400,7 +10598,7 @@ def _offers_cashback_section():
             f"(مثال: تعويض يوم الخميس الساعة {DAILY_CASHBACK_HOUR} صباحاً يكون عن خسارة يوم الأربعاء)\n",
             "📋 <b>الشروط:</b>",
         ]
-        lines += [f"• {rule}" for rule in DAILY_CASHBACK_RULES]
+        lines += [f"• {rule}" for rule in (r.replace("{max_left}", f"{get_cashback_max_leftover():,.0f} {CURRENCY_LABEL}").replace("{min_loss}", f"{get_cashback_min_loss():,.0f} {CURRENCY_LABEL}") for r in DAILY_CASHBACK_RULES)]
 
         end_line = _offer_end_line("daily")
         if end_line:
@@ -10872,6 +11070,26 @@ async def menu_handler(update, context):
             reply_markup=main_menu(user_id)
         )
 
+        return
+
+    # ======================================================
+    # 🎯 شروط التعويض اليومي
+    # ======================================================
+    if user_id in ADMIN_IDS and context.user_data.get("admin_cbd_input"):
+
+        value = parse_admin_number(text)
+
+        if value is None or not math.isfinite(value) or value < 0:
+            await update.message.reply_text("❌ أرسل رقماً (0 أو أكثر).")
+            return
+
+        key = context.user_data.pop("admin_cbd_input")
+        (set_cashback_max_leftover if key == "left" else set_cashback_min_loss)(value)
+
+        await update.message.reply_text(
+            f"✅ تم الحفظ: {value:,.0f} {CURRENCY_LABEL}",
+            reply_markup=main_menu(user_id)
+        )
         return
 
     # ======================================================
@@ -13420,6 +13638,10 @@ if __name__ == "__main__":
     .build()
 )
 
+    application.add_handler(CommandHandler("recover_cashback", recover_cashback_command))
+    application.add_handler(CommandHandler("cashback_min", cashback_min_command))
+    application.add_handler(CommandHandler("cashback_minloss", cashback_minloss_command))
+    application.add_handler(CommandHandler("cashback_status", cashback_status_command))
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("admin", admin_command))
     application.add_handler(CallbackQueryHandler(admin_alert_test_callback, pattern="^admin_alert_test$"))
@@ -13484,6 +13706,7 @@ if __name__ == "__main__":
     application.add_handler(CallbackQueryHandler(admin_cashback_history_daily_callback, pattern="^admin_cashback_history_daily$"))
     application.add_handler(CallbackQueryHandler(admin_cashback_toggle_callback,      pattern="^admin_cashback_toggle_(weekly|daily)$"))
     application.add_handler(CallbackQueryHandler(admin_cashback_menu_callback,        pattern="^admin_cashback_mode_(weekly|daily|off)$"))
+    application.add_handler(CallbackQueryHandler(admin_cbd_callback, pattern="^admin_cbd_(menu|left|loss|status|preview|pay)$"))
     application.add_handler(CallbackQueryHandler(admin_set_daily_percent_callback,    pattern="^admin_set_daily_percent$"))
     application.add_handler(CallbackQueryHandler(admin_set_weekly_weeks_callback,     pattern="^admin_set_weekly_weeks$"))
     application.add_handler(CallbackQueryHandler(admin_set_daily_days_callback,       pattern="^admin_set_daily_days$"))
